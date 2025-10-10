@@ -6,6 +6,7 @@
 #include <WiFiClient.h>
 #include "IoTxChain-lib.h"
 #include <TinyGPS++.h>
+#include <HardwareSerial.h>
 #include <cstdint>
 #include "variables.h"
 #include "credentials.h"
@@ -23,7 +24,7 @@ DeviceState state = START;
 // Solana Connection
 IoTxChain solana("https://api.devnet.solana.com");
 
-#define PROGRAM_ID "your_program_id"
+#define PROGRAM_ID "2j4NFfTwWjWukncAyLYLKo5GdrCY9f3xqiVNppzHuKMF"
 Pubkey TOKEN_PROGRAM_ID = Pubkey::fromBase58("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 Pubkey SYSTEM_PROGRAM_ID = Pubkey::fromBase58("11111111111111111111111111111111");
 
@@ -34,12 +35,15 @@ std::vector<uint8_t> programId;
 Pubkey scooterAccountPdaPubkey;
 
 // GPS
+#define GPS_RX 6
+#define GPS_TX 7
 TinyGPSPlus gps;
+HardwareSerial gpsSerial(2);
 
 // Auxiliary Variables
+#define GPS_SEND_INTERVAL_MS 100000 // 5 minutes (300000ms) (TODO UPDATED TESTING)
 unsigned long timeMs = millis();
-unsigned long lastGPSSendTime = 0;
-#define GPS_SEND_INTERVAL_MS 300000 // 5 minutes
+unsigned long lastGPSSendTime = -GPS_SEND_INTERVAL_MS;
 
 bool successWiFi = false;
 bool successPda = false;
@@ -52,9 +56,9 @@ bool successPda = false;
 * Function Declarations
 *****************************************************************************************/ 
 bool connectToWiFi();
+void displayGPSInfo();
 bool prepareSolanaAccounts();
 bool sendGPSLocation(int32_t location_lat, int32_t location_lon);
-
 
 /*****************************************************************************************
 * Function: Initial Setup
@@ -78,6 +82,10 @@ void setup() {
   digitalWrite(LED_GREEN, HIGH);
   digitalWrite(LED_RED, HIGH);
 
+  // initialize GPS
+  Serial.println("Initializing GPS...");
+  gpsSerial.begin(9600, SERIAL_8N1, GPS_RX, GPS_TX);
+
 }
 
 /*****************************************************************************************
@@ -89,7 +97,7 @@ void loop() {
   switch (state) {
     case START:
       // Handle start state
-      Serial.println("Starting...");
+      Serial.println("State: START...");
       
       // Connect to WiFi
       successWiFi = connectToWiFi();
@@ -100,33 +108,71 @@ void loop() {
         Serial.println("Preparing Solana Accounts...");
         successPda = prepareSolanaAccounts();
         if (!successPda) {
+          Serial.println("Failed to prepare Solana Accounts");
           state = ERROR;
         }else{
+          Serial.println("Successfully prepared Solana Accounts");
           state = IDLE;
         }
       }
       
+      state = IDLE;
+
       break;
     case IDLE:
       // Handle idle state
 
       // Send GPS location every 5 minutes
+
+      // Read GPS data - TESTING
+      while (gpsSerial.available() > 0) {
+        if (gps.encode(gpsSerial.read())) {
+          displayGPSInfo();
+        }
+      }
+      // delay(5000);
+      // digitalWrite(LED_GREEN, !digitalRead(LED_GREEN));
+
       if (timeMs - lastGPSSendTime >= GPS_SEND_INTERVAL_MS) {
         lastGPSSendTime = timeMs;
 
-        if (gps.location.isValid()) {
-          // Convert GPS coordinates from double to int32_t (multiply by 1000000 for 6 decimal precision)
-          int32_t lat_int = static_cast<int32_t>(gps.location.lat() * 1000000);
-          int32_t lon_int = static_cast<int32_t>(gps.location.lng() * 1000000);
-          sendGPSLocation(lat_int, lon_int);
-        }else{
-          Serial.println("GPS location is invalid");
-          state = ERROR;
+        digitalWrite(LED_GREEN, !digitalRead(LED_GREEN));
+
+
+        // Testing TO BE DELETED
+        bool success = sendGPSLocation(10, 10);
+        if (success) {
+          Serial.println("GPS location sent successfully");
+        } else {
+          Serial.println("Failed to send GPS location");
         }
+
+        if(gpsSerial.available()){
+          if (gps.encode(gpsSerial.read())) {
+            // Display GPS info
+            displayGPSInfo();
+
+            // Send GPS location
+            if (gps.location.isValid()) {
+              // Convert GPS coordinates from double to int32_t (multiply by 1000000 for 6 decimal precision)
+              int32_t lat_int = static_cast<int32_t>(gps.location.lat() * 1000000);
+              int32_t lon_int = static_cast<int32_t>(gps.location.lng() * 1000000);
+              bool success = sendGPSLocation(lat_int, lon_int);
+              if (success) {
+                Serial.println("GPS location sent successfully");
+              } else {
+                Serial.println("Failed to send GPS location");
+              }
+            }
+          }
+        }
+
+
       }
 
+      // Wait for unlock command (Solana event) to go to unlocking state (TODO)
 
-      // Wait for unlock command (Solana event) to go to unlocking state
+      // TODO: Add error handling
 
 
       break;
@@ -183,6 +229,65 @@ bool connectToWiFi() {
 }
 
 /*****************************************************************************************
+* Function: Display GPS Info (Serial Output)
+*
+* Description: Displays the GPS location to the Serial Monitor
+* Parameters: None
+* Returns: None
+*****************************************************************************************/ 
+void displayGPSInfo() {
+
+  Serial.print(F("Location: ")); 
+  if (gps.location.isValid())
+  {
+    Serial.print(gps.location.lat(), 6);
+    Serial.print(F(","));
+    Serial.print(gps.location.lng(), 6);
+  }
+  else
+  {
+    Serial.print(F("INVALID"));
+  }
+
+  Serial.print(F("  Date/Time: "));
+  if (gps.date.isValid())
+  {
+    Serial.print(gps.date.month());
+    Serial.print(F("/"));
+    Serial.print(gps.date.day());
+    Serial.print(F("/"));
+    Serial.print(gps.date.year());
+  }
+  else
+  {
+    Serial.print(F("INVALID"));
+  }
+
+  Serial.print(F(" "));
+  if (gps.time.isValid())
+  {
+    if (gps.time.hour() < 10) Serial.print(F("0"));
+    Serial.print(gps.time.hour());
+    Serial.print(F(":"));
+    if (gps.time.minute() < 10) Serial.print(F("0"));
+    Serial.print(gps.time.minute());
+    Serial.print(F(":"));
+    if (gps.time.second() < 10) Serial.print(F("0"));
+    Serial.print(gps.time.second());
+    Serial.print(F("."));
+    if (gps.time.centisecond() < 10) Serial.print(F("0"));
+    Serial.print(gps.time.centisecond());
+  }
+  else
+  {
+    Serial.print(F("INVALID"));
+  }
+
+  Serial.println();
+}
+
+
+/*****************************************************************************************
 * Function: Prepare Solana Accounts
 *
 * Description: Prepares the Solana accounts and PDAs
@@ -202,7 +307,7 @@ bool prepareSolanaAccounts(){
   std::vector<uint8_t> scooterAccountPda;
   std::vector<std::vector<uint8_t>> seeds = {
     {'s','c','o','o','t','e','r'},
-    base58ToPubkey(PUBLIC_KEY)
+    scooterDevicePubkey.data
   };
   uint8_t bump;
   if (!solana.findProgramAddress(seeds, programId, scooterAccountPda, bump)) {
@@ -210,6 +315,10 @@ bool prepareSolanaAccounts(){
       return false;
   }
   scooterAccountPdaPubkey.data = scooterAccountPda;
+  
+  // Print the PDA address to serial monitor
+  Serial.print("Scooter Account PDA Address: ");
+  Serial.println(base58Encode(scooterAccountPdaPubkey.data.data(), scooterAccountPdaPubkey.data.size()));
 
   return true;
 
