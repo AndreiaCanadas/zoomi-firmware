@@ -39,6 +39,8 @@ Pubkey scooterAccountPdaPubkey;
 #define GPS_TX 7
 TinyGPSPlus gps;
 HardwareSerial gpsSerial(2);
+int32_t lat_int = 0;
+int32_t lon_int = 0;
 
 // Auxiliary Variables
 #define GPS_SEND_INTERVAL_MS 100000 // 5 minutes (300000ms) (TODO UPDATED TESTING)
@@ -47,8 +49,6 @@ unsigned long lastGPSSendTime = -GPS_SEND_INTERVAL_MS;
 
 bool successWiFi = false;
 bool successPda = false;
-
-
 
 
 
@@ -122,52 +122,34 @@ void loop() {
     case IDLE:
       // Handle idle state
 
-      // Send GPS location every 5 minutes
-
-      // Read GPS data - TESTING
-      while (gpsSerial.available() > 0) {
+      // Read GPS data
+      while(gpsSerial.available()){
         if (gps.encode(gpsSerial.read())) {
+          // Display GPS info
           displayGPSInfo();
+
+          // Convert GPS coordinates from double to int32_t (multiply by 1000000 for 6 decimal precision)
+          if (gps.location.isValid()) {
+            lat_int = static_cast<int32_t>(gps.location.lat() * 1000000);
+            lon_int = static_cast<int32_t>(gps.location.lng() * 1000000);
+          }else{
+            Serial.println("\nInvalid GPS location!");
+          }
         }
       }
-      // delay(5000);
-      // digitalWrite(LED_GREEN, !digitalRead(LED_GREEN));
 
+      // Send GPS location
       if (timeMs - lastGPSSendTime >= GPS_SEND_INTERVAL_MS) {
         lastGPSSendTime = timeMs;
 
         digitalWrite(LED_GREEN, !digitalRead(LED_GREEN));
 
-
-        // Testing TO BE DELETED
-        bool success = sendGPSLocation(10, 10);
+        bool success = sendGPSLocation(lat_int, lon_int);
         if (success) {
-          Serial.println("GPS location sent successfully");
+          Serial.println("\nGPS location sent successfully!");
         } else {
-          Serial.println("Failed to send GPS location");
+          Serial.println("\nFailed to send GPS location!");
         }
-
-        if(gpsSerial.available()){
-          if (gps.encode(gpsSerial.read())) {
-            // Display GPS info
-            displayGPSInfo();
-
-            // Send GPS location
-            if (gps.location.isValid()) {
-              // Convert GPS coordinates from double to int32_t (multiply by 1000000 for 6 decimal precision)
-              int32_t lat_int = static_cast<int32_t>(gps.location.lat() * 1000000);
-              int32_t lon_int = static_cast<int32_t>(gps.location.lng() * 1000000);
-              bool success = sendGPSLocation(lat_int, lon_int);
-              if (success) {
-                Serial.println("GPS location sent successfully");
-              } else {
-                Serial.println("Failed to send GPS location");
-              }
-            }
-          }
-        }
-
-
       }
 
       // Wait for unlock command (Solana event) to go to unlocking state (TODO)
@@ -306,7 +288,7 @@ bool prepareSolanaAccounts(){
   // Find Scooter Account PDA
   std::vector<uint8_t> scooterAccountPda;
   std::vector<std::vector<uint8_t>> seeds = {
-    {'s','c','o','o','t','e','r'},
+    {'s','c','o','o','t','y'},
     scooterDevicePubkey.data
   };
   uint8_t bump;
