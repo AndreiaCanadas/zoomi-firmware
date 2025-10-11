@@ -1,6 +1,4 @@
 
-
-
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiClient.h>
@@ -10,6 +8,7 @@
 #include <cstdint>
 #include "variables.h"
 #include "credentials.h"
+#include "AnchorEvents.h"
 
 /*****************************************************************************************  
 * Global Variables
@@ -17,12 +16,14 @@
 
 // Device state variable
 DeviceState state = START;
+DeviceState previousState = ERROR;  // Initialize to different value to print first state
 
 // WiFi
 #define WIFI_TIMEOUT_MS 10000
 
 // Solana Connection
-IoTxChain solana("https://api.devnet.solana.com");
+String solanaRpcUrl = "https://api.devnet.solana.com";
+IoTxChain solana(solanaRpcUrl);
 
 #define PROGRAM_ID "2j4NFfTwWjWukncAyLYLKo5GdrCY9f3xqiVNppzHuKMF"
 Pubkey TOKEN_PROGRAM_ID = Pubkey::fromBase58("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
@@ -34,6 +35,9 @@ Keypair scooterDeviceKeypair;
 std::vector<uint8_t> programId;
 Pubkey scooterAccountPdaPubkey;
 
+// Initialize Event Listener (global instance)
+AnchorEventListener* eventListener = nullptr;
+
 // GPS
 #define GPS_RX 6
 #define GPS_TX 7
@@ -43,9 +47,11 @@ int32_t lat_int = 0;
 int32_t lon_int = 0;
 
 // Auxiliary Variables
-#define GPS_SEND_INTERVAL_MS 100000 // 5 minutes (300000ms) (TODO UPDATED TESTING)
+#define GPS_SEND_INTERVAL_MS 300000 // 5 minutes (300000ms)
+#define GPS_DISPLAY_INTERVAL_MS 60000 // 1 minute (60000ms)
 unsigned long timeMs = millis();
 unsigned long lastGPSSendTime = -GPS_SEND_INTERVAL_MS;
+unsigned long lastGPSDisplayTime = -GPS_DISPLAY_INTERVAL_MS;
 
 bool successWiFi = false;
 bool successPda = false;
@@ -59,6 +65,8 @@ bool connectToWiFi();
 void displayGPSInfo();
 bool prepareSolanaAccounts();
 bool sendGPSLocation(int32_t location_lat, int32_t location_lon);
+void handleUnlockEvent(const AnchorEvent& event);  // Event handler callbacks
+void setupEventListener();
 
 /*****************************************************************************************
 * Function: Initial Setup
@@ -94,30 +102,45 @@ void setup() {
 void loop() {
   timeMs = millis();
 
+  // Print state only when it changes
+  if (state != previousState) {
+    switch (state) {
+      case START:    Serial.println("\n::START::\n"); break;
+      case IDLE:     Serial.println("\n::IDLE::\n"); break;
+      case UNLOCKING: Serial.println("\n::UNLOCKING::\n"); break;
+      case ACTIVE:   Serial.println("\n::ACTIVE::\n"); break;
+      case LOCKING:  Serial.println("\n::LOCKING::\n"); break;
+      case RETURNED: Serial.println("\n::RETURNED::\n"); break;
+      case ERROR:    Serial.println("\n::ERROR::\n"); break;
+    }
+    previousState = state;
+  }
+
   switch (state) {
     case START:
       // Handle start state
-      Serial.println("State: START...");
       
       // Connect to WiFi
       successWiFi = connectToWiFi();
       if (!successWiFi) {
         state = ERROR;
-      }else{
-        // Prepare Solana Accounts
-        Serial.println("Preparing Solana Accounts...");
-        successPda = prepareSolanaAccounts();
-        if (!successPda) {
-          Serial.println("Failed to prepare Solana Accounts");
-          state = ERROR;
-        }else{
-          Serial.println("Successfully prepared Solana Accounts");
-          state = IDLE;
-        }
+        break;
       }
-      
-      state = IDLE;
+      // Prepare Solana Accounts
+      Serial.println("Preparing Solana Accounts...");
+      successPda = prepareSolanaAccounts();
+      if (!successPda) {
+        Serial.println("Failed to prepare Solana Accounts");
+        state = ERROR;
+        break;
+      }
+      Serial.println("Successfully prepared Solana Accounts");
 
+      // Setup Anchor event listener
+      setupEventListener();
+
+      // Set state to idle
+      state = IDLE;
       break;
     case IDLE:
       // Handle idle state
@@ -126,15 +149,17 @@ void loop() {
       while(gpsSerial.available()){
         if (gps.encode(gpsSerial.read())) {
           // Display GPS info
-          displayGPSInfo();
+          if (timeMs - lastGPSDisplayTime >= GPS_DISPLAY_INTERVAL_MS) {
+            lastGPSDisplayTime = timeMs;
+            displayGPSInfo();
+          }
 
           // Convert GPS coordinates from double to int32_t (multiply by 1000000 for 6 decimal precision)
           if (gps.location.isValid()) {
             lat_int = static_cast<int32_t>(gps.location.lat() * 1000000);
             lon_int = static_cast<int32_t>(gps.location.lng() * 1000000);
-          }else{
-            Serial.println("\nInvalid GPS location!");
           }
+
         }
       }
 
@@ -152,10 +177,13 @@ void loop() {
         }
       }
 
-      // Wait for unlock command (Solana event) to go to unlocking state (TODO)
+      // Wait for unlock command (Solana event) to go to unlocking state
+      if (eventListener != nullptr && eventListener->isActive()) {
+        eventListener->poll();
+      }
+
 
       // TODO: Add error handling
-
 
       break;
     case UNLOCKING:
@@ -354,4 +382,100 @@ bool sendGPSLocation(int32_t location_lat, int32_t location_lon) {
         return false;
     }
     return true;
+}
+
+
+/*****************************************************************************************
+* Function: Setup Event Listener
+*
+* Description: Sets up the Anchor event listener
+* Parameters: None
+* Returns: None
+*****************************************************************************************/ 
+void setupEventListener() {
+  Serial.println("\nSetting up Anchor Event Listener...");
+  
+  // Configure the event listener
+  EventListenerConfig config;
+  config.programId = PROGRAM_ID;  // Your Anchor program ID
+  config.pollIntervalMs = 30000;  // Poll every 30 seconds (reduced frequency)
+  config.maxEvents = 5;           // Check last 5 transactions
+  config.onlyConfirmed = true;    // Only confirmed transactions
+  config.startSlot = 0;           // Start from latest
+  
+  // Create event listener instance
+  eventListener = new AnchorEventListener(config);
+  
+  // Register event handlers for the program's events
+  eventListener->registerEventHandler("ScooterUnlocked", handleUnlockEvent);
+  
+  // Start listening
+  eventListener->startListening();
+  
+  Serial.println("Event listener configured and started!");
+}
+
+
+/*****************************************************************************************
+* Function: Handle Unlock Event
+*
+* Description: Handles the scooter unlocked event
+* Parameters: const AnchorEvent& event
+* Returns: None
+*****************************************************************************************/ 
+void handleUnlockEvent(const AnchorEvent& event) {
+  Serial.println("\nSCOOTER UNLOCKED EVENT DETECTED!");
+  Serial.print("  Transaction: ");
+  Serial.println(event.signature);
+  Serial.print("  Slot: ");
+  Serial.println(event.slot);
+  
+  // Parse ScooterUnlocked Event data structure:
+  // - zoomi_device_pubkey: Pubkey (32 bytes)
+  // - rental_duration: u16 (2 bytes)
+  
+  // Decode base64 to get actual bytes
+  uint8_t decodedData[64];
+  extern int base64_decode(const String& encoded, uint8_t* output, int maxLen);
+  int decodedLen = base64_decode(event.rawData, decodedData, 64);
+  
+  if (decodedLen >= 24) {  // 8 bytes discriminator + 32 bytes pubkey + 2 bytes duration
+    // Skip discriminator (8 bytes) and parse values
+    std::vector<uint8_t> zoomi_device_pubkey = std::vector<uint8_t>(32, 0);
+    uint16_t rental_duration = 0;
+    
+    
+    // Parse zoomi_device_pubkey
+    for (int i = 0; i < 32; i++) {
+      zoomi_device_pubkey[i] = decodedData[8 + i];
+    }
+    
+    // Parse rental_duration
+    for (int i = 0; i < 2; i++) {
+      rental_duration |= ((uint16_t)decodedData[40 + i]) << (i * 8);
+    }
+    
+    Serial.print("  Zoomi Device Pubkey: ");
+    Serial.println(base58Encode(zoomi_device_pubkey.data(), zoomi_device_pubkey.size()));
+    Serial.print("  Rental Duration: ");
+    Serial.print(rental_duration);
+    Serial.println(" hours");
+    
+    // Flash Built-In LED pattern for transfer
+    for (int i = 0; i < 5; i++) {
+      digitalWrite(LED_BUILTIN, LOW);
+      delay(50);
+      digitalWrite(LED_BUILTIN, HIGH);
+      delay(50);
+    }
+
+    //TODO: Process event received and check device pubkey match
+    if (zoomi_device_pubkey == scooterDevicePubkey.data) {
+      Serial.println("Device pubkey matches! Proceeding to UNLOCKING state...");
+      state = UNLOCKING;
+    } else {
+      Serial.println("Device pubkey does not match! Skipping event...");
+    }
+  }
+
 }
