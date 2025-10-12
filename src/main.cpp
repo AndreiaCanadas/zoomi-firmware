@@ -38,6 +38,13 @@ Pubkey scooterAccountPdaPubkey;
 // Initialize Event Listener (global instance)
 AnchorEventListener* eventListener = nullptr;
 
+// Rental Variables
+uint16_t rentalDuration = 0;                // total rental duration in hours
+unsigned long totalRentalDuration = 0;      // total rental duration in milliseconds
+unsigned long rentalDurationRemaining = 0;  // remaining rental duration in milliseconds
+unsigned long rentalStartTime = 0;          // rental start time in milliseconds
+unsigned long elapsedTime = 0;              // elapsed time since rental started in milliseconds
+
 // GPS
 #define GPS_RX 6
 #define GPS_TX 7
@@ -65,7 +72,9 @@ bool connectToWiFi();
 void displayGPSInfo();
 bool prepareSolanaAccounts();
 bool sendGPSLocation(int32_t location_lat, int32_t location_lon);
-void handleUnlockEvent(const AnchorEvent& event);  // Event handler callbacks
+void handleUnlockEvent(const AnchorEvent& event);  // Event handler callbacks for ScooterUnlocked
+void handleExtendRentalEvent(const AnchorEvent& event);  // Event handler callbacks for RentalExtended
+void handleRentalEndedEvent(const AnchorEvent& event);  // Event handler callbacks for RentalEnded
 void setupEventListener();
 
 /*****************************************************************************************
@@ -142,6 +151,7 @@ void loop() {
       // Set state to idle
       state = IDLE;
       break;
+      
     case IDLE:
       // Handle idle state
 
@@ -182,15 +192,85 @@ void loop() {
         eventListener->poll();
       }
 
-
       // TODO: Add error handling
 
       break;
     case UNLOCKING:
       // Handle unlocking state
+
+      // TODO: Add code for unlocking the solenoid lock (Activate relay module)
+
+      // TODO: Play feedback sound (buzzer) to confirm unlocking
+
+      // TODO: is it possible to confirm unlocking??
+
+      // TODO: Start rental timer (Question: how should the time sync with the blockchain?? or there is no need??)
+
+      rentalStartTime = timeMs;
+
+      // TODO: Add error handling
+
+
+      // Set state to active
+      state = ACTIVE;
       break;
+
     case ACTIVE:
       // Handle active state
+
+      // Calculate elapsed time since rental started
+      elapsedTime = timeMs - rentalStartTime;
+
+      // Check if rental duration has expired
+      if (elapsedTime >= totalRentalDuration) {
+        // Rental has expired
+        rentalDurationRemaining = 0;
+        // TODO: Start buzzer
+        
+      } else {
+        // Update rental duration remaining
+        rentalDurationRemaining = totalRentalDuration - elapsedTime;
+      }
+
+      // Read GPS data
+      while(gpsSerial.available()){
+        if (gps.encode(gpsSerial.read())) {
+          // Display GPS info
+          if (timeMs - lastGPSDisplayTime >= GPS_DISPLAY_INTERVAL_MS) {
+            lastGPSDisplayTime = timeMs;
+            displayGPSInfo();
+          }
+
+          // Convert GPS coordinates from double to int32_t (multiply by 1000000 for 6 decimal precision)
+          if (gps.location.isValid()) {
+            lat_int = static_cast<int32_t>(gps.location.lat() * 1000000);
+            lon_int = static_cast<int32_t>(gps.location.lng() * 1000000);
+          }
+
+        }
+      }
+
+      // Send GPS location
+      if (timeMs - lastGPSSendTime >= GPS_SEND_INTERVAL_MS) {
+        lastGPSSendTime = timeMs;
+
+        digitalWrite(LED_GREEN, !digitalRead(LED_GREEN));
+
+        bool success = sendGPSLocation(lat_int, lon_int);
+        if (success) {
+          Serial.println("\nGPS location sent successfully!");
+        } else {
+          Serial.println("\nFailed to send GPS location!");
+        }
+      }
+    
+      // Wait for events (Rental Extended or Rental Ended)
+      if (eventListener != nullptr && eventListener->isActive()) {
+        eventListener->poll();
+      }
+
+      // TODO: Add error handling
+
       break;
     case LOCKING:
       // Handle locking state
@@ -408,7 +488,9 @@ void setupEventListener() {
   
   // Register event handlers for the program's events
   eventListener->registerEventHandler("ScooterUnlocked", handleUnlockEvent);
-  
+  eventListener->registerEventHandler("RentalExtended", handleExtendRentalEvent);
+  eventListener->registerEventHandler("RentalEnded", handleRentalEndedEvent);
+
   // Start listening
   eventListener->startListening();
   
@@ -469,13 +551,145 @@ void handleUnlockEvent(const AnchorEvent& event) {
       delay(50);
     }
 
-    //TODO: Process event received and check device pubkey match
+    // TODO: Add logic for validation of the event received
+
+    // Check device pubkey match and set rental duration
     if (zoomi_device_pubkey == scooterDevicePubkey.data) {
       Serial.println("Device pubkey matches! Proceeding to UNLOCKING state...");
+      rentalDuration = rental_duration;
+      totalRentalDuration = rentalDuration * 3600000; // Convert hours to milliseconds
+      rentalDurationRemaining = totalRentalDuration; // Convert hours to milliseconds
       state = UNLOCKING;
     } else {
       Serial.println("Device pubkey does not match! Skipping event...");
     }
   }
+}
 
+/*****************************************************************************************
+* Function: Handle Extend Rental Event
+*
+* Description: Handles the scooter extend rental event
+* Parameters: const AnchorEvent& event
+* Returns: None
+*****************************************************************************************/ 
+void handleExtendRentalEvent(const AnchorEvent& event) {
+  Serial.println("\nSCOOTER EXTEND RENTAL EVENT DETECTED!");
+  Serial.print("  Transaction: ");
+  Serial.println(event.signature);
+  Serial.print("  Slot: ");
+  Serial.println(event.slot);
+  
+  // Parse RentalExtended Event data structure:
+  // - zoomi_device_pubkey: Pubkey (32 bytes)
+  // - additional_rental_period: u16 (2 bytes)
+  
+  // Decode base64 to get actual bytes
+  uint8_t decodedData[64];
+  extern int base64_decode(const String& encoded, uint8_t* output, int maxLen);
+  int decodedLen = base64_decode(event.rawData, decodedData, 64);
+  
+  if (decodedLen >= 24) {  // 8 bytes discriminator + 32 bytes pubkey + 2 bytes duration
+    // Skip discriminator (8 bytes) and parse values
+    std::vector<uint8_t> zoomi_device_pubkey = std::vector<uint8_t>(32, 0);
+    uint16_t additional_rental_period = 0;
+    
+    
+    // Parse zoomi_device_pubkey
+    for (int i = 0; i < 32; i++) {
+      zoomi_device_pubkey[i] = decodedData[8 + i];
+    }
+    
+    // Parse rental_duration
+    for (int i = 0; i < 2; i++) {
+      additional_rental_period |= ((uint16_t)decodedData[40 + i]) << (i * 8);
+    }
+    
+    Serial.print("  Zoomi Device Pubkey: ");
+    Serial.println(base58Encode(zoomi_device_pubkey.data(), zoomi_device_pubkey.size()));
+    Serial.print("  Additional Rental Period: ");
+    Serial.print(additional_rental_period);
+    Serial.println(" hours");
+    
+    // Flash Built-In LED pattern for transfer
+    for (int i = 0; i < 5; i++) {
+      digitalWrite(LED_BUILTIN, LOW);
+      delay(50);
+      digitalWrite(LED_BUILTIN, HIGH);
+      delay(50);
+    }
+
+    // TODO: Add logic for validation of the event received
+
+    // Check device pubkey match and set rental duration
+    if (zoomi_device_pubkey == scooterDevicePubkey.data) {
+      Serial.println("Device pubkey matches! Processing extension of rental duration...");
+      rentalDuration += additional_rental_period;
+      totalRentalDuration += additional_rental_period * 3600000; // Convert hours to milliseconds
+      rentalDurationRemaining += additional_rental_period * 3600000; // Add extension to remaining time
+      Serial.println("New rental duration: ");
+      Serial.print(rentalDuration);
+      Serial.println(" hours");
+      Serial.println("New rental duration remaining: ");
+      Serial.print(rentalDurationRemaining);
+      Serial.println(" milliseconds");
+    } else {
+      Serial.println("Device pubkey does not match! Skipping event...");
+    }
+  }
+}
+
+/*****************************************************************************************
+* Function: Handle Rental Ended Event
+*
+* Description: Handles the scooter rental ended event
+* Parameters: const AnchorEvent& event
+* Returns: None
+*****************************************************************************************/ 
+void handleRentalEndedEvent(const AnchorEvent& event) {
+  Serial.println("\nSCOOTER RENTAL ENDED EVENT DETECTED!");
+
+  Serial.print("  Transaction: ");
+  Serial.println(event.signature);
+  Serial.print("  Slot: ");
+  Serial.println(event.slot);
+  
+  // Parse RentalEnded Event data structure:
+  // - zoomi_device_pubkey: Pubkey (32 bytes)
+  
+  // Decode base64 to get actual bytes
+  uint8_t decodedData[64];
+  extern int base64_decode(const String& encoded, uint8_t* output, int maxLen);
+  int decodedLen = base64_decode(event.rawData, decodedData, 64);
+  
+  if (decodedLen >= 24) {  // 8 bytes discriminator + 32 bytes pubkey
+    // Skip discriminator (8 bytes) and parse values
+    std::vector<uint8_t> zoomi_device_pubkey = std::vector<uint8_t>(32, 0);
+    
+    // Parse zoomi_device_pubkey
+    for (int i = 0; i < 32; i++) {
+      zoomi_device_pubkey[i] = decodedData[8 + i];
+    }
+    
+    Serial.print("  Zoomi Device Pubkey: ");
+    Serial.println(base58Encode(zoomi_device_pubkey.data(), zoomi_device_pubkey.size()));
+    
+    // Flash Built-In LED pattern for transfer
+    for (int i = 0; i < 5; i++) {
+      digitalWrite(LED_BUILTIN, LOW);
+      delay(50);
+      digitalWrite(LED_BUILTIN, HIGH);
+      delay(50);
+    }
+
+    // TODO: Add logic for validation of the event received
+
+    // Check device pubkey match and set rental duration
+    if (zoomi_device_pubkey == scooterDevicePubkey.data) {
+      Serial.println("Device pubkey matches! Processing rental end...");
+      state = LOCKING;
+    } else {
+      Serial.println("Device pubkey does not match! Skipping event...");
+    }
+  }
 }
