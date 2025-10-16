@@ -25,7 +25,7 @@ DeviceState previousState = ERROR;  // Initialize to different value to print fi
 String solanaRpcUrl = "https://api.devnet.solana.com";
 IoTxChain solana(solanaRpcUrl);
 
-#define PROGRAM_ID "2j4NFfTwWjWukncAyLYLKo5GdrCY9f3xqiVNppzHuKMF"
+#define PROGRAM_ID "C3fDBNS8FdQTR6XYkMk2dYH1YgZgy5R7tj7jANs34gfA"
 Pubkey TOKEN_PROGRAM_ID = Pubkey::fromBase58("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 Pubkey SYSTEM_PROGRAM_ID = Pubkey::fromBase58("11111111111111111111111111111111");
 
@@ -404,6 +404,7 @@ bool prepareSolanaAccounts(){
       Serial.println("❌ Failed to find Scooter Account PDA.");
       return false;
   }
+  scooterAccountPda = std::vector<uint8_t>(base58ToPubkey("s2DX1fcYQPfsMeKkdcDebZVSFBAK3q74ZPm1mYdZZ2W"));
   scooterAccountPdaPubkey.data = scooterAccountPda;
   
   // Print the PDA address to serial monitor
